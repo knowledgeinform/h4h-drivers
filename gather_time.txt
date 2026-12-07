@@ -1,0 +1,18 @@
+save_images_by_tag.sh Time:
+
+real	3m15.606s
+user	0m1.407s
+sys	0m26.485s
+----------------------------
+Tar Time:
+
+real	0m35.496s
+user	0m0.600s
+sys	0m33.864s
+----------------------------
+Final Compression Time into v1.0_121_release.tar.zst:
+
+real	3m52.610s
+user	25m53.708s
+sys	0m17.786s
+----------------------------

@@ -6,6 +6,8 @@ if sys.version_info >= (3, 12):
 else:
 	from typing_extensions import override
 
+import json
+
 import commons.utils_lib as utils
 import commons.mav_lib as mavlib
 import commons.thread_lib2 as tlib2
@@ -82,6 +84,9 @@ class RLACMultirotorControl(MavMultirotorBase):
 		# start status publisher loop
 		tlib2.threadForever(func=self.publishStatusToTomahawk, rate_hz=1.0)
 		tlib2.threadForever(func=self.publishToVisionPipeline, rate_hz=10.0)
+
+		# send a gimbal command to the drone to point the camera straight down
+		self.driver.sendGimbalAnglePose(0, -90, 0) # roll, pitch, yaw in degrees
 		
 		# start control loop
 		self.start()
@@ -143,8 +148,9 @@ class RLACMultirotorControl(MavMultirotorBase):
 			self.status_msg["messageData"]["flight_mode"] = flight_mode
 
 		# publish
-		self.status_publisher.publish(self.status_msg)
-		print(f"Published Status Message: {self.status_msg}")
+		json_msg = json.dumps(self.status_msg)
+		self.status_publisher.publish(json_msg)
+		print(f"Published Status Message: {json_msg}")
 
 
 if __name__ == "__main__":

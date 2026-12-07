@@ -39,6 +39,7 @@ class CommonActions(Enum):
 	STABILIZE =			"stabilized"
 	MANUAL =			"manual"
 	ALTITUDE =			"altitude"
+	MISSION =			"mission"
 
 
 	# Quadripeds

@@ -109,7 +109,8 @@ class MavlinkMultirotorMixin(MavlinkBaseMixin):
 		interface.registerTriggerAction(CommonActions.MANUAL.value, self.triggerActionManualMode, callback_group=self.mode_change_cb_group)
 		interface.registerTriggerAction(CommonActions.STABILIZE.value, self.triggerActionStabilizedMode, callback_group=self.mode_change_cb_group)
 		interface.registerTriggerAction(CommonActions.ALTITUDE.value, self.triggerActionAltitudeMode, callback_group=self.mode_change_cb_group)
-
+		interface.registerTriggerAction(CommonActions.MISSION.value, self.triggerActionMissionMode, callback_group=self.mode_change_cb_group)
+	
 	@override
 	def connectToVehicle(self):
 		""" sets self.driver to a mavlink connection to the vehicle """
@@ -171,6 +172,13 @@ class MavlinkMultirotorMixin(MavlinkBaseMixin):
 			return True # processCommand() doesn't return any confirmation right now
 		return False
 
+	@abstractmethod
+	def triggerActionMissionMode(self) -> bool:
+		""" switches the vehicle over to a autonomous mission waypoint mode"""
+		if self.driver:
+			self.driver.processCommand("MISSION")
+			return True # processCommand() doesn't return any confirmation right now
+		return False
 
 
 class VehicleInterfaceBase(H4HBase):

@@ -261,7 +261,7 @@ class ArduManualUAVDrive(ArduManualBase):
 # Offboard: base_mode:209, main_mode:6, sub_mode:0
 # Position: base_mode:209, main_mode:3, sub_mode:0
 # Hold: base_mode:217, main_mode:4, sub_mode:3
-# Missition: base_mode:157, main_mode:4, sub_mode:4
+# Mission: base_mode:157, main_mode:4, sub_mode:4
 # Return: base_mode:157, main_mode:4, sub_mode:5
 # Follow me: base_mode:157, main_mode:4, sub_mode:8
 
@@ -307,6 +307,12 @@ class ArduManualUAVDrive(ArduManualBase):
 				self.setCustomMode(193,2,0) # ALTITUDE mode
 			else:
 				pass
+		elif command == "MISSION":
+			if self.is_px4:
+				self.setCustomMode(157,4,4) # MISSION mode base_mode:157, main_mode:4, sub_mode:4
+			else:
+				pass
+
 
 
 	# sends control outputs [x,y,z,r] directly as-is to the rc channels
@@ -426,7 +432,28 @@ class ArduManualUAVDrive(ArduManualBase):
 			)
 			return True
 		return False
-	
+
+	def sendGimbalAnglePose(self, roll:float|int, pitch:float|int, yaw:float|int) -> bool:
+		"""
+		Sends MAV_MOUNT_MODE_MAVLINK_TARGETING message to the drone to try and move the gimbal
+		pitch, roll, yaw are in degrees
+		"""
+
+		if self.drone is not None:
+			print("Directing Gimbal to ", [roll,pitch,yaw])
+			self.drone.mav.command_long_send(
+				self.drone.target_system,
+				self.drone.target_component,
+				mavutil.mavlink.MAV_CMD_DO_MOUNT_CONTROL,
+				0,
+				pitch,
+				roll,
+				yaw,
+				0,0,0,
+				mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING
+			)
+			return True
+		return False
 
 class ArduManualDrive(ArduManualBase):
 	def __init__(self, mav_address: str, baud=0, max_throttle=250, max_turn=500):

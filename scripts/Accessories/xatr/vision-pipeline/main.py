@@ -8,6 +8,11 @@ import cv2
 import time
 import queue
 import threading
+import socket
+import subprocess
+# import traceback
+import klvdata
+from urllib.parse import urlparse
 
 import commons.utils_lib as utils
 import commons.thread_lib2 as tlib2
@@ -20,7 +25,7 @@ from app.sink.mock_sink import MockSink
 from app.sink.framework_sink import FrameworkSink
 from app.sink.atak_sink import AtakSink
 
-from app.sources.rtsp import RTSPSource
+from app.sources.gstreamer_pipeline import GstreamerPipelineSource
 from app.sources.webcam import WebcamSource
 from app.sources.video_file import VideoFileSource
 
@@ -119,7 +124,41 @@ def build_source(config: dict):
     if source_type == "video_file":
         return VideoFileSource(path=str(source_cfg["value"]))
     if source_type == "rtsp":
-        return RTSPSource(url=str(source_cfg["value"]))
+        pipeline = (
+            f'rtspsrc location="{str(source_cfg["value"])}" '
+            "latency=0 "
+            "drop-on-latency=true "
+            "protocols=udp "
+            "! rtpmp2tdepay "
+            "! tsparse "
+            "! tsdemux name=demux demux. "
+            "! queue "
+            "! h264parse "
+            "! avdec_h264 "
+            "! videoconvert "
+            "! video/x-raw,format=BGR "
+            "! appsink "
+            "max-buffers=1 "
+            "drop=true "
+            "sync=false"
+        )
+        return GstreamerPipelineSource(pipeline=pipeline)
+    if source_type == "udp":
+        url = urlparse(str(source_cfg["value"]))
+        pipeline = (
+            f'udpsrc address={url.hostname} port={url.port} '
+            "! tsdemux name=demux demux. "
+            "! queue "
+            "! h264parse "
+            "! avdec_h264 "
+            "! videoconvert "
+            "! video/x-raw,format=BGR "
+            "! appsink "
+            "max-buffers=1 "
+            "drop=true "
+            "sync=false"
+        )
+        return GstreamerPipelineSource(pipeline=pipeline)
 
     raise ValueError(f"Unsupported source type: {source_type}")
 
@@ -164,6 +203,71 @@ def build_detection_dicts(contacts, names: list[str]) -> list[dict]:
         detection_dicts.append(detection_dict)
     return detection_dicts
 
+def replay_udp(input_port=5600, output_ports=[5601, 5602], buffer_size=65535):
+    """replay udp stream data since C100 udp stream can only connect to one process"""
+    input_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    input_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    input_socket.bind(("0.0.0.0", input_port))
+    input_socket.settimeout(0.1) # mainly to wait until input udp stream available 
+
+    output_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    outputs = [("127.0.0.1", port) for port in output_ports]
+    while True:
+        try:
+            data, _ = input_socket.recvfrom(buffer_size)
+            if data:
+                for output in outputs:
+                    output_socket.sendto(data, output)
+        except socket.timeout:
+            print("udp replay timed out... trying again...")
+            continue
+        except KeyboardInterrupt:
+            input_socket.close()
+            output_socket.close()
+
+class KlvStream:
+    def __init__(self, ffmpeg_cmd):
+        """ 
+        Stores all of the info in a central construct with thread protection
+        """
+        # thread lock
+        self.lock = threading.Lock()
+
+        # klv stream parser
+        self.process = subprocess.Popen(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.parser = klvdata.StreamParser(self.process.stdout)
+
+        # store data in dict for easy copy
+        self.data = {}
+    
+    def getData(self):
+        """ returns all the info as a dictionary copy """
+        with self.lock:
+            return self.data.copy()
+
+    def processKlvStream(self):
+        """ unpack klv stream packet and update stream data """
+        klv_parser = iter(self.parser)
+        while True:
+            try:
+                packet = next(klv_parser)
+                try:
+                    with self.lock:
+                        for _, value in packet.items.items():
+                            self.data.update({value.name : value.value.value})
+                except AttributeError:
+                    # traceback.print_exc() # related to TypeError in some C100 klv packets
+                    continue
+                except TypeError:
+                    # traceback.print_exc()
+                    continue
+            except ValueError:
+                # traceback.print_exc()
+                continue
+            except KeyboardInterrupt:
+                self.process.terminate()
+                break
+
 
 if __name__ == "__main__":
     # pull environment variables
@@ -203,6 +307,11 @@ if __name__ == "__main__":
     print(f"Source: {config['source']['value']}")
     print(f"Sink: {config.get('sink', {}).get('type')}")  
 
+    if "c100" in source_id:
+        # udp replay for C100 specifically
+        udp_replay_thread = threading.Thread(target=replay_udp, daemon=True)
+        udp_replay_thread.start()
+
     # construct the video source and the stream sink
     source = build_source(config)
     sink = build_sink(config)
@@ -214,17 +323,29 @@ if __name__ == "__main__":
     # set up the Sink message publisher
     sink_publisher = SinkPushQueue(sink=sink)
  
+    # set up the klv stream if source config has klv data
+    klv = config.get('source', {}).get('klv')
+    if klv:
+        if "teal" in source_id:
+            ffmpeg_cmd = ["ffmpeg", "-i", klv, "-map", "0:d", "-c", "copy", "-f", "data", "pipe:1"]
+        elif "c100" in source_id:
+            ffmpeg_cmd = ["ffmpeg", "-i", klv, "-map", "0:1", "-c", "copy", "-f", "data", "pipe:1"]
+        klv_stream = KlvStream(ffmpeg_cmd) # the ffmpeg args may change for other UAVs
+        klv_stream_thread = threading.Thread(target=klv_stream.processKlvStream, daemon=True)
+        klv_stream_thread.start()
+
     # start the video source
     source.open()
 
-    # wait for gps
-    print("Waiting for GPS...")
-    while True:
-        gps_data = state.getData()
-        if len(gps_data) != 0:
-            break
-        time.sleep(1.0)
-    print("Got GPS")
+    # wait for gps if needed
+    if not klv:
+        print("Waiting for GPS...")
+        while True:
+            gps_data = state.getData()
+            if len(gps_data) != 0:
+                break
+            time.sleep(1.0)
+        print("Got GPS")
 
     # main event loop
     frame_counter = 0
@@ -237,16 +358,30 @@ if __name__ == "__main__":
 
             # pull the latest gps data
             # we can calculate data-lag/offset from here if desired
-            gps_data = state.getData() # {key: [timestamp, data]}
+            if not klv:
+                gps_data = state.getData() # {key: [timestamp, data]}
+            else:
+                gps_data = {}
+                gps_data["lat"] = [now, 0.0]
+                gps_data["lon"] = [now, 0.0]
+                gps_data["alt"] = [now, 0.0]
+                # pull the latest klv data
+                klv_data = klv_stream.getData()
+                # print(f"latest klv_data: {klv_data}")
+                if {"PrecisionTimeStamp", "SensorLatitude", "SensorLongitude", "SensorTrueAltitude"} <= klv_data.keys():
+                    gps_data["lat"] = [klv_data["PrecisionTimeStamp"], klv_data["SensorLatitude"]]
+                    gps_data["lon"] = [klv_data["PrecisionTimeStamp"], klv_data["SensorLongitude"]]
+                    gps_data["alt"] = [klv_data["PrecisionTimeStamp"], klv_data["SensorTrueAltitude"]]
+                # print(f"latest gps data: {gps_data}")
 
             # run inference
-            # input = sigma.service.image2input(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            # contacts, _ = stm.process(input)
-            # detection_dicts = build_detection_dicts(contacts, names)
+            atr_input = sigma.service.image2input(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            contacts, _ = stm.process(atr_input)
+            detection_dicts = build_detection_dicts(contacts, names)
 
-            # for detection in detection_dicts:
-            #     print(f"Queueing detection {detection['label']} to TAK")
-            #     sink_publisher.push(gps_data, detection)
+            for detection in detection_dicts:
+                print(f"Queueing detection {detection['label']} to TAK")
+                sink_publisher.push(gps_data, detection)
 
             # save to playback directory if the flag is set
             if save_playback_data_flag:
